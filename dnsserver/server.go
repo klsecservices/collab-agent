@@ -3,6 +3,7 @@ package dnsserver
 import (
 	"collab-agent/models"
 	"collab-agent/mongodb"
+	"collab-agent/reqlog"
 	"context"
 	"fmt"
 	"net"
@@ -23,14 +24,16 @@ var collabIP = os.Getenv("COLLAB_IP")
 
 type Server struct {
 	mongoClient   *mongo.Client
+	logger        *reqlog.Logger
 	rebindCache   map[string]bool
 	cacheMutex    sync.RWMutex
 	staticRecords *map[string][]string
 }
 
-func NewServer(client *mongo.Client, staticRecords *map[string][]string) *Server {
+func NewServer(client *mongo.Client, staticRecords *map[string][]string, logger *reqlog.Logger) *Server {
 	return &Server{
 		mongoClient:   client,
+		logger:        logger,
 		rebindCache:   make(map[string]bool),
 		staticRecords: staticRecords,
 	}
@@ -53,7 +56,6 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	msg := dns.Msg{}
 	msg.SetReply(r)
 	msg.Authoritative = true
-	coll := s.mongoClient.Database("collab2").Collection("dns_requests")
 	records := s.mongoClient.Database("collab2").Collection("dns_records")
 
 	for _, question := range r.Question {
@@ -199,17 +201,14 @@ func (s *Server) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 			req.UserIp = w.RemoteAddr().String()
 			req.Timestamp = time.Now()
 
-			_, err = coll.InsertOne(context.TODO(), req)
-			if err != nil {
-				mongodb.HandleMongoError(err, s.mongoClient)
-			}
+			s.logger.LogDNS(req)
 		}
 
 		// default handler
 		if !handled && (strings.HasSuffix(lowerQuestionName, "."+baseDomain+".") || lowerQuestionName == baseDomain+".") {
 			if question.Qtype == dns.TypeA {
 				msg.Answer = append(msg.Answer, &dns.A{
-					Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 21600},
+					Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 3600},
 					A:   net.ParseIP(collabIP),
 				})
 			} else if question.Qtype == dns.TypeNS {

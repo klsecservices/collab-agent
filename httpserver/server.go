@@ -18,6 +18,7 @@ import (
 
 	"collab-agent/models"
 	"collab-agent/mongodb"
+	"collab-agent/reqlog"
 )
 
 var baseDomain = os.Getenv("BASE_DOMAIN")
@@ -26,11 +27,13 @@ const fallbackMessage = "<p>This is default page</p>"
 
 type Server struct {
 	mongoClient *mongo.Client
+	logger      *reqlog.Logger
 }
 
-func NewServer(client *mongo.Client) *Server {
+func NewServer(client *mongo.Client, logger *reqlog.Logger) *Server {
 	return &Server{
 		mongoClient: client,
+		logger:      logger,
 	}
 }
 
@@ -102,8 +105,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	collReq := s.mongoClient.Database("collab2").Collection("requests")
-
 	var req models.Request
 	req.Host = host
 	req.Method = r.Method
@@ -112,13 +113,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req.UserIp = r.RemoteAddr
 	req.Timestamp = time.Now()
 	req.PatternId = patternId
-
-	_, err = collReq.InsertOne(context.TODO(), req)
-	if err != nil {
-		mongodb.HandleMongoError(err, s.mongoClient)
-		http.Error(w, fmt.Sprint(err), http.StatusInternalServerError)
-		return
-	}
+	s.logger.LogHTTP(req)
 
 	if externalHandler != "" {
 		url, err := url.Parse(externalHandler)

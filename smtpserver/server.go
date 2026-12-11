@@ -1,35 +1,33 @@
 package smtpserver
 
 import (
-	"context"
 	"io"
 	"os"
 	"strings"
 	"time"
 
 	"collab-agent/models"
-	"collab-agent/mongodb"
+	"collab-agent/reqlog"
 
 	"github.com/emersion/go-smtp"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 var baseDomain = os.Getenv("BASE_DOMAIN")
 
 type Server struct {
-	mongoClient *mongo.Client
+	logger *reqlog.Logger
 }
 
 func (s *Server) NewSession(c *smtp.Conn) (smtp.Session, error) {
-	return &Session{mongoClient: s.mongoClient, remoteAddr: c.Conn().RemoteAddr().String()}, nil
+	return &Session{logger: s.logger, remoteAddr: c.Conn().RemoteAddr().String()}, nil
 }
 
 type Session struct {
-	from        string
-	to          string
-	data        []byte
-	mongoClient *mongo.Client
-	remoteAddr  string
+	from       string
+	to         string
+	data       []byte
+	logger     *reqlog.Logger
+	remoteAddr string
 }
 
 func (s *Session) Reset() {}
@@ -44,6 +42,14 @@ func (s *Session) Rcpt(to string, opts *smtp.RcptOptions) error {
 	return nil
 }
 
+func splitByLastOccurrence(input string, character rune) []string {
+	idx := strings.LastIndex(input, string(character))
+	if idx < 0 {
+		return []string{input}
+	}
+	return []string{input[:idx], input[idx+1:]}
+}
+
 func (s *Session) Data(r io.Reader) error {
 	if b, err := io.ReadAll(r); err != nil {
 		return err
@@ -52,22 +58,22 @@ func (s *Session) Data(r io.Reader) error {
 	}
 
 	if strings.Contains(s.to, "@") {
-		parts := strings.Split(s.to, "@")
+		parts := splitByLastOccurrence(s.to, '@')
 		domain := parts[1]
 		if strings.HasSuffix(domain, "."+baseDomain) {
+			subdomain := strings.TrimSuffix(domain, "."+baseDomain)
+			parts := strings.Split(subdomain, ".")
+			host := parts[len(parts)-1] + "." + baseDomain
+
 			var req models.SMTPRequest
 			req.From = s.from
 			req.To = s.to
 			req.Data = s.data
 			req.UserIp = s.remoteAddr
-			req.Host = domain
+			req.Host = host
 			req.Timestamp = time.Now()
 
-			coll := s.mongoClient.Database("collab2").Collection("smtp_requests")
-			_, err := coll.InsertOne(context.TODO(), req)
-			if err != nil {
-				mongodb.HandleMongoError(err, s.mongoClient)
-			}
+			s.logger.LogSMTP(req)
 		}
 	}
 
@@ -78,8 +84,8 @@ func (s *Session) Logout() error {
 	return nil
 }
 
-func NewServer(client *mongo.Client) *smtp.Server {
-	srv := &Server{mongoClient: client}
+func NewServer(logger *reqlog.Logger) *smtp.Server {
+	srv := &Server{logger: logger}
 	s := smtp.NewServer(srv)
 
 	s.AllowInsecureAuth = true
